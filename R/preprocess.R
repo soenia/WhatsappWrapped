@@ -143,5 +143,9 @@ preprocess_chat <- function(
       dplyr::mutate(user = dplyr::recode(user, !!!people))
   }
   
+  # delete empty messages (caused when multiple media are sent in a row)
+  chat_df <- chat_df |>
+    dplyr::filter(message != "")
+  
   return(chat_df)
 }

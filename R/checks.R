@@ -37,6 +37,11 @@ check_available_analyses <- function(chat_df,
     length()
   
   list(
+    # ----------------
+    # Group vs. private chat
+    # ----------------
+    is_group_chat = dplyr::n_distinct(chat_df$user) > 2,
+    
     
     # ----------------
     # Base activity

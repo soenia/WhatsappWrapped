@@ -46,7 +46,7 @@ calculate_all_stats <- function(chat_df,
   gaps <- if (checks$has_longest_gap || checks$has_daily_streak)
     calc_gaps_and_streaks(chat_df) else NULL
   
-  voice <- if (checks$has_voice_chats)
+  voice <- if (checks$has_voice_chats && checks$is_group_chat)
     calc_voice_stats(chat_df) else NULL
   
   emoji <- if (checks$has_emojis)
@@ -64,7 +64,7 @@ calculate_all_stats <- function(chat_df,
   repeated <- if (checks$has_repeated_messages)
     calc_repeated_messages(chat_df) else NULL
   
-  join <- if (checks$has_join_events)
+  join <- if (checks$has_join_events && checks$is_group_chat)
     calc_join_stats(chat_df, owner_name, people) else NULL
   
   first_message <- if (checks$has_user_messages)
@@ -360,7 +360,7 @@ calc_voting_stats <- function(chat_df) {
     dplyr::filter(stringr::str_detect(message, "\\(")) |>
     dplyr::mutate(
       option = stringr::str_trim(stringr::str_extract(message, ".*(?=\\()")),
-      stimmen = as.integer(stringr::str_match(message, "\\((\\d+)\\s*Stimmen\\)")[,2]),
+      stimmen = as.integer(stringr::str_match(message, "\\((\\d+)\\s*Stimme[n]?\\)")[,2]), 
       stimmen = tidyr::replace_na(stimmen, 0)
     ) |>
     dplyr::select(datetime, user, frage, option, stimmen) |>
@@ -522,7 +522,9 @@ calc_user_activity <- function(chat_df,
                                join_timeline = NULL,
                                start_date = NULL,
                                end_date = NULL,
-                               group_name = NULL) {
+                               group_name) {
+  
+  chat_type <- if (dplyr::n_distinct(chat_df$user) == 2) "private" else "group"
   
   if (is.null(start_date))
     start_date <- min(chat_df$datetime)
@@ -552,14 +554,19 @@ calc_user_activity <- function(chat_df,
   
   activity_per_person <- join_full |>
     dplyr::left_join(msg_counts, by = "user") |>
-    dplyr::mutate(
-      total_messages = tidyr::replace_na(total_messages, 0),
-      active_days = as.numeric(
-        difftime(end_date, join_date, units = "days")
-      ) + 1,
-      messages_per_day = total_messages / active_days
-    ) |>
-    dplyr::filter(user != group_name) |>
+    dplyr::mutate(total_messages = tidyr::replace_na(total_messages, 0),
+                  active_days = as.numeric(
+                    difftime(end_date, join_date, units = "days")
+                  ) + 1,
+                  messages_per_day = total_messages / active_days) 
+  
+  # if it's a group chat, exclude the group name from the activity ranking
+  if (chat_type == "group" && !is.null(group_name)) {
+    activity_per_person <- activity_per_person |>
+      dplyr::filter(user != group_name)
+  }
+  
+  activity_per_person <- activity_per_person |>
     dplyr::arrange(desc(messages_per_day)) |>
     dplyr::select(user, total_messages, messages_per_day)
   
@@ -567,11 +574,9 @@ calc_user_activity <- function(chat_df,
 }
 
 calc_first_message <- function(chat_df) {
-  
   first_msg <- chat_df |>
     dplyr::filter(is_user_message) |>
     dplyr::slice_head(n = 1) |>
     dplyr::select(datetime, user, message)
-  
   return(first_msg)
 }
