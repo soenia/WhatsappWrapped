@@ -1,151 +1,97 @@
-# =========================
-# PREPROCESS WHATSAPP CHAT (APPLE EXPORT)
-# =========================
-
-#' Preprocess WhatsApp chat export (Apple format)
-#'
-#' @param file_path Path to exported WhatsApp .txt file
-#' @param start_date Optional start date (POSIXct or "YYYY-MM-DD")
-#' @param end_date Optional end date (POSIXct or "YYYY-MM-DD")
-#' @param people Optional named vector for renaming users
-#'
-#' @return Cleaned tibble with parsed chat data
-#' @export
-
-preprocess_chat <- function(
-    file_path,
-    start_date = NULL,
-    end_date = NULL,
-    people = NULL
-) {
-  
-  # Load required packages
-  requireNamespace("stringr")
-  requireNamespace("dplyr")
-  requireNamespace("tibble")
-  requireNamespace("lubridate")
-  requireNamespace("purrr")
-  
-  # Read raw file
+# Parse iOS/Android exports. Export language is independent of date order.
+preprocess_chat <- function(file_path, start_date = NULL, end_date = NULL,
+                            people = NULL, date_order = c("dmy", "mdy", "ymd"),
+                            tz = "UTC") {
+  date_order <- match.arg(date_order)
+  if (!file.exists(file_path)) stop("Chat file does not exist: ", file_path)
   raw <- readLines(file_path, encoding = "UTF-8", warn = FALSE)
-  
-  # Apple timestamp format:
-  # [12.03.23, 14:22:01] Name: Message
-  timestamp_pattern <- "(?=\\[\\d{2}\\.\\d{2}\\.\\d{2}, \\d{2}:\\d{2}:\\d{2}\\])"
-  
-  messages <- raw |>
-    stringr::str_c(collapse = " ") |>
-    stringr::str_split(timestamp_pattern) |>
-    purrr::pluck(1) |>
-    stringr::str_trim() |>
-    purrr::discard(~ .x == "")
-  
-  # Parse structured fields
-  chat_df <- tibble::tibble(raw = messages) |>
-    dplyr::mutate(
-      date = stringr::str_extract(raw, "\\d{2}\\.\\d{2}\\.\\d{2}"),
-      time = stringr::str_extract(raw, "\\d{2}:\\d{2}:\\d{2}"),
-      user = stringr::str_extract(raw, "(?<=\\] ).+?(?=:)"),
-      message = stringr::str_remove(raw, "^\\[.*?\\] .*?: "),
-      datetime = lubridate::dmy_hms(paste(date, time))
-    ) |>
-    dplyr::select(datetime, date, time, user, message)
-  
-  # Remove invisible characters
-  chat_df <- chat_df |>
-    dplyr::mutate(
-      message = stringr::str_remove_all(message, "\\p{Cf}")
-    )
-  
-  # Optional date filtering
-  if (!is.null(start_date)) {
-    start_date <- lubridate::as_datetime(start_date)
-    chat_df <- dplyr::filter(chat_df, datetime >= start_date)
+  # Preserve emoji joiners (ZWJ) and variation selectors.
+  raw <- stringr::str_remove_all(raw, "[\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
+  raw <- stringr::str_replace_all(raw, "[\u00a0\u202f]", " ")
+  date_re <- "[0-9]{1,4}[./-][0-9]{1,2}[./-][0-9]{1,4}"
+  time_re <- "[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?(?:\\s*(?i:AM|PM))?"
+  header <- paste0("^(?:\\[(", date_re, "),?\\s+(", time_re,
+                   ")\\]\\s*|(", date_re, "),?\\s+(", time_re, ")\\s+-\\s+)(.*)$")
+  parts <- stringr::str_match(raw, header)
+  starts <- which(!is.na(parts[, 1]))
+  if (!length(starts)) stop("No WhatsApp message headers found in ", file_path)
+  if (starts[1] > 1L && any(nzchar(trimws(raw[seq_len(starts[1] - 1L)])))) {
+    warning("Ignoring text before the first timestamp.", call. = FALSE)
   }
-  
+  ends <- c(starts[-1] - 1L, length(raw))
+  bodies <- vapply(seq_along(starts), function(i) {
+    following <- if (ends[i] > starts[i]) raw[seq.int(starts[i] + 1L, ends[i])] else character()
+    paste(c(parts[starts[i], 6], following), collapse = "\n")
+  }, character(1))
+  dates <- dplyr::coalesce(parts[starts, 2], parts[starts, 4])
+  times <- dplyr::coalesce(parts[starts, 3], parts[starts, 5])
+  datetime <- lubridate::parse_date_time(paste(dates, times),
+    orders = paste0(date_order, c(" IMS p", " IM p", " HMS", " HM")),
+    tz = tz, quiet = TRUE, locale = "C")
+  if (anyNA(datetime)) stop("Invalid timestamps at input lines ",
+    paste(head(starts[is.na(datetime)], 8), collapse = ", "),
+    ". Check date_order (currently ", date_order, ").")
+  sender <- stringr::str_match(bodies, "^([^:\n]+):(?: |$)([\\s\\S]*)$")
+  chat_df <- tibble::tibble(datetime = datetime, date = dates, time = times,
+    user = sender[, 2], message = ifelse(is.na(sender[, 2]), bodies, sender[, 3]))
+  chat_df$message <- trimws(chat_df$message)
+  detect <- function(pattern) stringr::str_detect(chat_df$message,
+    stringr::regex(pattern, ignore_case = TRUE))
+  chat_df$is_voice_chat <- detect("^(?:👋\\s*)?.+ (?:wollte reden|started a voice chat|wants to talk|wanted to talk)\\b|^Voice chat(?:[. ,]|$)")
+  chat_df$is_call <- detect("^(?:(?:Verpasster|Missed|Incoming|Outgoing)\\s+)?(?:Videoanruf|Sprachanruf|Video call|Voice call)(?:[. ,]|$)")
+  system_re <- paste(c(
+    "^Nachrichten und Anrufe sind.*Ende-zu-Ende|^Messages and calls are end-to-end",
+    "^(?:Du hast|.+ hat) (?:die Gruppe|den Gruppennamen|das Gruppenbild|die Gruppenbeschreibung|die Einstellungen|den Sicherheitscode)",
+    "^(?:Du hast|.+ hat) .+ (?:hinzugefügt|entfernt)(?:[.]|$)",
+    "^.+ (?:wurde hinzugefügt|hat die Gruppe verlassen|ist .*beigetreten|hat .*Beitrittsanfrage|hat eine neue Telefonnummer)",
+    "^(?:Gruppenbeschreibung|Gruppenname|Gruppenbild).*(?:geändert|gelöscht)",
+    "^.+ (?:created (?:this )?group|changed (?:this group's|the group|their phone number)|added .+|removed .+|joined (?:using|from|via)|left)(?:[. ]|$)",
+    "^(?:You're now an admin|You are now an admin|Du bist jetzt.*Admin|You created (?:this )?group|You were added|.+ security code .+changed)",
+    "^.+ (?:turned on|turned off) disappearing messages",
+    "^.+ (?:pinned a message|hat eine Nachricht fixiert)"
+  ), collapse = "|")
+  chat_df$is_system <- is.na(chat_df$user) | detect(system_re) | chat_df$is_voice_chat | chat_df$is_call
+  media_re <- "(?:<Media omitted>|<Medien ausgeschlossen>|(?:Bild|Foto|Video|GIF|Audio|Sticker|Dokument|Kontakt(?:karte)?|image|photo|document|contact(?: card)?) (?:weggelassen|omitted)|<attached: .+>)"
+  chat_df$is_media_placeholder <- detect(media_re)
+  chat_df$media_type <- dplyr::case_when(
+    detect("(?:Bild|Foto|image|photo) (?:weggelassen|omitted)|<attached: .+\\.(?:jpg|jpeg|png)>") ~ "photo",
+    detect("Video (?:weggelassen|omitted)|<attached: .+\\.mp4>") ~ "video",
+    detect("GIF (?:weggelassen|omitted)") ~ "gif",
+    detect("Audio (?:weggelassen|omitted)|<attached: .+\\.(?:opus|mp3|m4a)>") ~ "audio",
+    detect("Sticker (?:weggelassen|omitted)|<attached: .+\\.webp>") ~ "sticker",
+    detect("(?:Dokument|document) (?:weggelassen|omitted)") ~ "document",
+    chat_df$is_media_placeholder ~ "other", TRUE ~ NA_character_)
+  chat_df$is_deleted_message <- detect("^(?:Diese Nachricht wurde (?:gelöscht|von .* gelöscht)|Du hast diese Nachricht.*gelöscht|This message was deleted|You deleted this message|This message was deleted by .+)[.]?$")
+  chat_df$is_voting <- detect("^(?:ABSTIMMUNG|POLL):")
+  chat_df$is_location <- detect("^(?:Standort|Location|Live location|Live-Standort):")
+  chat_df$is_user_message <- !chat_df$is_system & !is.na(chat_df$user)
+  chat_df <- rename_chat_users(chat_df, people)
+  chat_df <- filter_chat_period(chat_df, start_date, end_date, tz)
+  chat_df <- chat_df[nzchar(chat_df$message), ]
+  dplyr::arrange(chat_df, datetime)
+}
+
+rename_chat_users <- function(chat_df, people = NULL) {
+  if (!is.null(people) && length(people)) {
+    if (is.null(names(people)) || any(!nzchar(names(people)))) stop("people must be a named vector (old = new).")
+    chat_df$user <- dplyr::recode(chat_df$user, !!!people)
+  }
+  chat_df
+}
+
+filter_chat_period <- function(chat_df, start_date = NULL, end_date = NULL, tz = "UTC") {
+  if (!is.null(start_date)) chat_df <- chat_df[chat_df$datetime >= chat_date_bound(start_date, tz), ]
   if (!is.null(end_date)) {
-    end_date <- lubridate::as_datetime(end_date)
-    chat_df <- dplyr::filter(chat_df, datetime <= end_date)
+    date_only <- inherits(end_date, "Date") || (is.character(end_date) && grepl("^\\d{4}-\\d{2}-\\d{2}$", end_date))
+    bound <- if (date_only) chat_date_bound(as.Date(end_date) + 1, tz) else chat_date_bound(end_date, tz)
+    keep <- if (date_only) chat_df$datetime < bound else chat_df$datetime <= bound
+    chat_df <- chat_df[keep, ]
   }
-  
-  # Message classification
-  chat_df <- chat_df |>
-    dplyr::mutate(
-      
-      is_voice_chat = stringr::str_detect(
-        message,
-        stringr::regex("^👋 .* wollte reden", ignore_case = TRUE)
-      ),
-      
-      is_system = stringr::str_detect(
-        message,
-        stringr::regex(
-          paste(
-            "Ende-zu-Ende-verschlüsselt",
-            "hat .* hinzugefügt",
-            "Du hast .* hinzugefügt",
-            "hat die Gruppe",
-            "wurde hinzugefügt",
-            "Gruppenbeschreibung",
-            "hat den Gruppennamen",
-            "Gruppenname.*geändert",
-            "Gruppenbild.*geändert",
-            "hat .* entfernt",
-            "hat eine Beitrittsanfrage gestellt.",
-            "ist über einen Gruppenlink beigetreten.",
-            "ist von der Community aus beigetreten.",
-            "hat eine neue Telefonnummer.",
-            "ist über deine Einladung beigetreten.",
-            sep = "|"
-          ),
-          ignore_case = TRUE
-        )
-      ) | is_voice_chat,
-      
-      is_media_placeholder = stringr::str_detect(
-        message,
-        stringr::regex(
-          paste(
-            "Bild weggelassen",
-            "Video weggelassen",
-            "GIF weggelassen",
-            "Audio weggelassen",
-            "Sticker weggelassen",
-            "Dokument weggelassen",
-            sep = "|"
-          ),
-          ignore_case = TRUE
-        )
-      ),
-      
-      is_deleted_message = stringr::str_detect(
-        message,
-        stringr::regex(
-          paste(
-            "Diese Nachricht wurde gelöscht",
-            "Du hast diese Nachricht als Admin gelöscht.",
-            "Diese Nachricht wurde von Admin .* gelöscht.",
-            sep = "|"
-          ),
-          ignore_case = TRUE
-        )
-      ),
-      
-      is_voting = stringr::str_detect(message, "ABSTIMMUNG:"),
-      is_location = stringr::str_detect(message, "Standort:"),
-      
-      is_user_message = !is_system & !is.na(user)
-    )
-  
-  # Optional user renaming
-  if (!is.null(people)) {
-    chat_df <- chat_df |>
-      dplyr::mutate(user = dplyr::recode(user, !!!people))
-  }
-  
-  # delete empty messages (caused when multiple media are sent in a row)
-  chat_df <- chat_df |>
-    dplyr::filter(message != "")
-  
-  return(chat_df)
+  chat_df
+}
+
+chat_date_bound <- function(x, tz = "UTC") {
+  parsed <- if (inherits(x, "POSIXt")) as.POSIXct(x) else as.POSIXct(as.character(x), tz = tz)
+  if (length(parsed) != 1L || is.na(parsed)) stop("Invalid date; use YYYY-MM-DD or POSIXct.")
+  parsed
 }

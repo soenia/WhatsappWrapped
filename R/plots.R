@@ -97,10 +97,18 @@ plot_heatmap_activity <- function(stats, colors = default_colors) {
           legend.position = "bottom")
 }
 
-# Etwas ist hier falsch
 plot_user_activity <- function(stats, colors = default_colors) {
   
-  df <- stats$user_activity
+  df <- stats$user_activity |>
+    dplyr::filter(total_messages > 0)
+  
+  # if there are more then 25 users, we take the top 10 by total messages
+  if (nrow(df) > 25) {
+    df <- df |> 
+      dplyr::arrange(desc(total_messages)) |> 
+      dplyr::slice_head(n = 10)
+  }
+  
   if (is.null(df) || nrow(df) == 0) return(NULL)
   
   ggplot2::ggplot(df,

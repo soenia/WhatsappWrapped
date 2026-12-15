@@ -23,19 +23,14 @@ cd WhatsappWrapped
 
 2. Open `whatsapp-wrapped.Rproj` in RStudio.
 3. Export your WhatsApp chat (without media) and save it locally in the project folder (not committed!).
-4. Install the required packages once in the R console:
-
-```r
-install.packages(c("dplyr", "tidyr", "tibble", "stringr",
-                   "lubridate", "stringi", "jsonlite"))
-```
-
-5. Run the analysis and follow the console prompts:
+4. Run the analysis and follow the console prompts:
 
 ```r
 source("R/load.R", encoding = "UTF-8")
 result <- run_wrapped("my_chat.txt")
 ```
+
+Missing R packages are installed automatically (requires internet access).
 
 You will be asked to enter some information about the statistics you want to generate (like the start date) in the console.
 Alternatively, you can provide the parameters directly in the function call:
