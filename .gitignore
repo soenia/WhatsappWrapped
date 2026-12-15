@@ -1,4 +1,37 @@
-.Rproj.user
+# RStudio and R session state
+.Rproj.user/
 .Rhistory
 .RData
 .Ruserdata
+*.RData
+*.rda
+*.rds
+
+
+.Renviron
+.Renviron.*
+.env
+.env.*
+
+# Chat exports, attachments, data tables and rendered posters
+*.txt
+*.zip
+*.pdf
+*.html
+*.htm
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.webp
+*.csv
+*.tsv
+
+# Generated output and download caches
+output/
+tmp/
+.cache/
+rosm.cache/
+
+# Legacy reference artwork (not used by the poster renderer)
+/assets/emoji/
