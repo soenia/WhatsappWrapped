@@ -2,6 +2,7 @@
 
 Create a summary of your WhatsApp group chat locally using R.
 Supports German and English exports.
+As far as I know, it works with Apple exports only.
 
 ## Features
 
@@ -52,6 +53,9 @@ result <- run_wrapped(
   output_file = "output/my_wrapped.pdf"
 )
 ```
+
+If an error occurs, you might consider changing the `date_order` parameter (dmy/mdy/ymd) to match your chat export format.
+
 The default output is `output/wrapped.html`; `output_file` selects another path.
 To convert an existing HTML poster to PDF, use:
 

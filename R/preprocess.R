@@ -39,18 +39,45 @@ preprocess_chat <- function(file_path, start_date = NULL, end_date = NULL,
     stringr::regex(pattern, ignore_case = TRUE))
   chat_df$is_voice_chat <- detect("^(?:👋\\s*)?.+ (?:wollte reden|started a voice chat|wants to talk|wanted to talk)\\b|^Voice chat(?:[. ,]|$)")
   chat_df$is_call <- detect("^(?:(?:Verpasster|Missed|Incoming|Outgoing)\\s+)?(?:Videoanruf|Sprachanruf|Video call|Voice call)(?:[. ,]|$)")
+
+  # Standard exports have senderless system records. Some exports prefix them
+  # with the group name; learn that label from encryption/creation records.
+  # A named participant saying "I added ..." is still an ordinary message.
+  encryption_re <- "^Nachrichten und Anrufe sind.*Ende-zu-Ende|^Messages and calls are end-to-end"
+  created_en <- stringr::str_match(chat_df$message,
+    "^.+ created (?:this )?group (.+?)[.]?$")[, 2]
+  created_de <- stringr::str_match(chat_df$message,
+    "^(?:Du hast|.+ hat) die Gruppe (.+?) erstellt[.]?$")[, 2]
+  group_names <- stringr::str_replace_all(c(created_en, created_de),
+    "^[\"'\u201e\u201c\u2018]|[\"'\u201c\u201d\u2019]$", "")
+  system_labels <- unique(c(chat_df$user[detect(encryption_re)], group_names))
+  system_labels <- system_labels[!is.na(system_labels) & nzchar(system_labels)]
+  membership_re <- paste(c(
+    "^(?:Du hast|.+ hat) .+ (?:hinzugefügt|entfernt)[.]?$",
+    "^.+ (?:wurde hinzugefügt|hat die Gruppe verlassen|ist .*beigetreten)[.]?$",
+    "^.+ (?:added .+|removed .+|joined (?:using|from|via) .+|left)[.]?$",
+    "^You were added[.]?$"
+  ), collapse = "|")
   system_re <- paste(c(
-    "^Nachrichten und Anrufe sind.*Ende-zu-Ende|^Messages and calls are end-to-end",
+    encryption_re,
     "^(?:Du hast|.+ hat) (?:die Gruppe|den Gruppennamen|das Gruppenbild|die Gruppenbeschreibung|die Einstellungen|den Sicherheitscode)",
-    "^(?:Du hast|.+ hat) .+ (?:hinzugefügt|entfernt)(?:[.]|$)",
-    "^.+ (?:wurde hinzugefügt|hat die Gruppe verlassen|ist .*beigetreten|hat .*Beitrittsanfrage|hat eine neue Telefonnummer)",
+    "^.+ (?:hat .*Beitrittsanfrage|hat eine neue Telefonnummer)",
     "^(?:Gruppenbeschreibung|Gruppenname|Gruppenbild).*(?:geändert|gelöscht)",
-    "^.+ (?:created (?:this )?group|changed (?:this group's|the group|their phone number)|added .+|removed .+|joined (?:using|from|via)|left)(?:[. ]|$)",
+    "^.+ (?:created (?:this )?group|changed (?:this group's|the group|their phone number))(?:[. ]|$)",
     "^(?:You're now an admin|You are now an admin|Du bist jetzt.*Admin|You created (?:this )?group|You were added|.+ security code .+changed)",
     "^.+ (?:turned on|turned off) disappearing messages",
     "^.+ (?:pinned a message|hat eine Nachricht fixiert)"
   ), collapse = "|")
-  chat_df$is_system <- is.na(chat_df$user) | detect(system_re) | chat_df$is_voice_chat | chat_df$is_call
+  other_system <- detect(system_re)
+  # In private chats the encryption notice can carry a contact's name. A
+  # label used by ordinary messages is a real sender, not a group label.
+  speakers <- chat_df$user[!other_system & !detect(membership_re) &
+    !chat_df$is_voice_chat & !chat_df$is_call]
+  membership_context <- is.na(chat_df$user) |
+    chat_df$user %in% setdiff(system_labels, speakers[!is.na(speakers)])
+  chat_df$is_membership_event <- membership_context & detect(membership_re) & !other_system
+  chat_df$is_system <- is.na(chat_df$user) | other_system | chat_df$is_membership_event |
+    chat_df$is_voice_chat | chat_df$is_call
   media_re <- "(?:<Media omitted>|<Medien ausgeschlossen>|(?:Bild|Foto|Video|GIF|Audio|Sticker|Dokument|Kontakt(?:karte)?|image|photo|document|contact(?: card)?) (?:weggelassen|omitted)|<attached: .+>)"
   chat_df$is_media_placeholder <- detect(media_re)
   chat_df$media_type <- dplyr::case_when(

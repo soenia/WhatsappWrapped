@@ -13,7 +13,7 @@ check_available_analyses <- function(chat_df, start_date = NULL, end_date = NULL
     has_weekly_activity = dplyr::n_distinct(as.Date(msgs$datetime)) > 1,
     has_longest_gap = nrow(msgs) >= 2,
     has_daily_streak = nrow(msgs) >= 1,
-    has_join_events = has(chat_df$is_system & stringr::str_detect(chat_df$message, "hinzugefügt| added |joined |beigetreten")),
+    has_join_events = !is.null(calc_join_stats(chat_df)),
     can_calculate_activity_per_person = nrow(msgs) > 0,
     has_repeated_messages = anyDuplicated(repeated_message_key(msgs$message)) > 0)
 }

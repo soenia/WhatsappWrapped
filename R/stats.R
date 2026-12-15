@@ -218,6 +218,7 @@ calc_repeated_messages <- function(chat_df) {
 
 calc_join_stats <- function(chat_df, owner_name = NULL, people = NULL) {
   rows <- dplyr::filter(chat_df, is_system, !is_voice_chat, !is_call)
+  if ("is_membership_event" %in% names(rows)) rows <- dplyr::filter(rows, is_membership_event)
   events <- lapply(seq_len(nrow(rows)), function(i) {
     text <- rows$message[i]
     de <- stringr::str_match(text, "^(.*?) hat (.*?) hinzugefügt[.]?$")
